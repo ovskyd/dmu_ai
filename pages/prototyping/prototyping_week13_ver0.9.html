@@ -608,12 +608,19 @@
         ];
 
         function getHistory() {
-            const data = localStorage.getItem('fin_calc_history');
-            return data ? JSON.parse(data) : initialMockHistory;
+            try {
+                const data = localStorage.getItem('fin_calc_history');
+                if (!data) return initialMockHistory.slice();
+                const parsed = JSON.parse(data);
+                return Array.isArray(parsed) ? parsed : [];
+            } catch (error) {
+                console.error('[History] 기록을 읽지 못했습니다:', error);
+                return [];
+            }
         }
 
         function saveHistoryData(data) {
-            localStorage.setItem('fin_calc_history', JSON.stringify(data));
+            localStorage.setItem('fin_calc_history', JSON.stringify(Array.isArray(data) ? data : []));
         }
 
         function getUsersDB() {
@@ -627,22 +634,41 @@
 
         // ================= Google Sheets 기록 저장 (기존 Apps Script 그대로 사용) =================
         // doPost가 { sheet: '탭이름', 헤더명: 값 ... } 를 받아 해당 탭의 헤더와 이름이 같은 열에 한 줄 추가합니다.
-        const SHEET_URL = 'https://script.google.com/macros/s/AKfycbxPffF_RgVx79paq_XJNKNHcer42E8q73t_ngB_0YT-qbPGsLPbfBlKaBS4fXfKdUd0iQ/exec';
+        const SHEET_URL = 'https://script.google.com/macros/s/AKfycbzJKLyTEwg-X52xYSQ1BSLaKbR6xvDiumYnWltkxrqGEV5cGy5HxHuyGnai1iDDbfj-DA/exec';
         const SHEET_LOGIN   = 'login';    // 로그인/회원가입 기록 탭 이름
         const SHEET_HISTORY = 'history';  // 계산 기록 탭 이름
 
-        function sheetLog(sheet, data) {
+        // Google Apps Script로 데이터를 전송합니다.
+        // 로컬 기록 저장과 서버 전송을 분리해, 서버 연결 오류가 나도 현재 기기에는 기록이 남도록 합니다.
+        async function sheetLog(sheet, data) {
+            const payload = Object.assign({ sheet: sheet }, data);
             try {
-                fetch(SHEET_URL, {
+                const response = await fetch(SHEET_URL, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'text/plain;charset=utf-8' }, // preflight 방지
-                    body: JSON.stringify(Object.assign({ sheet: sheet }, data))
-                })
-                .then(r => r.json())
-                .then(r => { if (!r.ok) console.warn('[Sheet] 저장 실패:', r.error); })
-                .catch(e => console.warn('[Sheet] 전송 실패:', e));
-            } catch (e) {
-                console.warn('[Sheet] 오류:', e);
+                    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+                    body: JSON.stringify(payload),
+                    redirect: 'follow'
+                });
+
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}`);
+                }
+
+                const responseText = await response.text();
+                let result;
+                try {
+                    result = JSON.parse(responseText);
+                } catch (_) {
+                    throw new Error('서버 응답이 JSON 형식이 아닙니다.');
+                }
+
+                if (result && result.ok === false) {
+                    throw new Error(result.error || 'Apps Script에서 저장을 거부했습니다.');
+                }
+                return { ok: true, result };
+            } catch (error) {
+                console.error('[Sheet] 저장 실패:', error);
+                return { ok: false, error };
             }
         }
 
@@ -1085,11 +1111,19 @@
             result.innerHTML=`<h3 class="font-bold">예상 결과 · 세후 단리 근사</h3><div class="grid grid-cols-2 gap-2"><div class="bg-amber-50 rounded-xl p-3"><p class="text-[10px] text-slate-500">지금 해지</p><p class="font-extrabold text-amber-700">${formatNum(principal+earlyNet)}원</p><p class="text-[10px]">세후 이자 ${formatNum(earlyNet)}원</p></div><div class="bg-emerald-50 rounded-xl p-3"><p class="text-[10px] text-slate-500">만기 유지</p><p class="font-extrabold text-emerald-700">${formatNum(principal+maturityNet)}원</p><p class="text-[10px]">세후 이자 ${formatNum(maturityNet)}원</p></div></div><div class="bg-slate-100 rounded-xl p-3 text-center"><p class="text-xs text-slate-500">만기 유지 시 더 받을 수 있는 예상 이자</p><p class="text-lg font-extrabold text-indigo-700">${formatNum(loss)}원</p></div>`;
         }
 
-        function saveCurrentResult(type) {
-            const list = getHistory();
+        async function saveCurrentResult(type) {
+            let list;
+            try {
+                list = getHistory();
+                if (!Array.isArray(list)) list = [];
+            } catch (error) {
+                console.error('[History] 기존 기록 읽기 실패:', error);
+                list = [];
+            }
+
             const now = new Date();
             const dateStr = `${now.getFullYear()}.${String(now.getMonth() + 1).padStart(2, '0')}.${String(now.getDate()).padStart(2, '0')}`;
-            let item = { id: Date.now(), date: dateStr, type };
+            const item = { id: Date.now(), date: dateStr, type };
 
             if (type === 'deposit') {
                 item.title = '예금 계산';
@@ -1099,21 +1133,44 @@
                 item.title = '적금 계산';
                 item.amount = document.getElementById('sav-res-total').textContent;
                 item.sub = `월 ${formatNum(document.getElementById('sav-amount').value)}원`;
-            } else {
+            } else if (type === 'loan') {
                 item.title = '대출 계산';
                 item.amount = `월 ${document.getElementById('loan-res-monthly').textContent}`;
                 item.sub = `대출금 ${formatNum(document.getElementById('loan-amount').value)}원`;
+            } else {
+                showToast('저장할 계산 유형을 확인할 수 없습니다.');
+                return;
             }
 
+            // 우선 브라우저에 저장하여 서버 연결 여부와 관계없이 기록이 유실되지 않게 합니다.
             list.unshift(item);
-            saveHistoryData(list);
-            sheetLog(SHEET_HISTORY, {
-                id: item.id, date: item.date, type: item.type, title: item.title,
-                amount: item.amount, sub: item.sub,
+            try {
+                saveHistoryData(list);
+            } catch (error) {
+                console.error('[History] 브라우저 저장 실패:', error);
+                showToast('기기 저장에 실패했습니다. 브라우저 저장 공간을 확인해 주세요.');
+                return;
+            }
+
+            renderHistoryList();
+            renderHomeRecent();
+
+            const syncResult = await sheetLog(SHEET_HISTORY, {
+                id: item.id,
+                date: item.date,
+                type: item.type,
+                title: item.title,
+                amount: item.amount,
+                sub: item.sub,
                 name: currentUser ? currentUser.name : '비회원',
                 email: currentUser ? currentUser.email : '비회원'
             });
-            showToast('마이페이지 기록에 저장되었습니다!');
+
+            if (syncResult.ok) {
+                showToast('계산 기록이 저장되었습니다.');
+            } else {
+                showToast('기기에는 저장했지만 시트 전송에 실패했습니다. 연결 주소와 배포 권한을 확인해 주세요.');
+            }
         }
 
         function clearHistory() {
