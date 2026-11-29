@@ -489,18 +489,18 @@
 
                 <div class="flex-1 overflow-y-auto space-y-3.5 text-xs text-slate-600 pr-1 leading-relaxed">
                     <div class="bg-indigo-50 p-3 rounded-xl border border-indigo-100 text-indigo-950 font-medium">
-                        💡 <strong>데모 서비스 안내:</strong> 본 서비스는 실제 개인정보를 외부 서버로 전송하거나 보관하지 않으며, 모든 입력 및 로그인 데이터는 사용자의 브라우저(LocalStorage)에만 안전하게 저장됩니다.
+                        💡 <strong>데모 서비스 안내:</strong> 본 서비스는 수업용 데모이며, 회원가입 정보와 로그인 상태에서 저장한 계산 기록은 Google 스프레드시트에 기록됩니다. 실제 사용 중인 비밀번호는 입력하지 마세요.
                     </div>
 
                     <div class="space-y-1">
                         <h4 class="font-bold text-slate-800 text-xs">1. 개인정보 수집 항목</h4>
-                        <p class="text-[11px] text-slate-500">• 회원가입 시: 닉네임(이름), 이메일 주소, 비밀번호(로컬 저장)</p>
+                        <p class="text-[11px] text-slate-500">• 회원가입 시: 닉네임(이름), 이메일 주소, 비밀번호 (브라우저 및 Google 스프레드시트에 저장)</p>
                         <p class="text-[11px] text-slate-500">• 서비스 이용 시: 예금/적금/대출 계산 조건 및 저장된 결과 기록</p>
                     </div>
 
                     <div class="space-y-1">
                         <h4 class="font-bold text-slate-800 text-xs">2. 수집 및 이용 목적</h4>
-                        <p class="text-[11px] text-slate-500">• 사용자 계산 내역의 기기 내 저장 및 마이페이지 기록 관리</p>
+                        <p class="text-[11px] text-slate-500">• 사용자 계산 내역의 저장(기기 및 Google 스프레드시트) 및 마이페이지 기록 관리</p>
                         <p class="text-[11px] text-slate-500">• 세후 수령액 및 대출 상환 조건의 실시간 비교 기능 제공</p>
                     </div>
 
@@ -602,18 +602,22 @@
         let currentUser = JSON.parse(localStorage.getItem('fin_calc_user')) || null;
         let currentMypageTab = 'history';
 
-        const initialMockHistory = [
-            { id: 1, type: 'deposit', title: '예금 계산', date: '2026.11.03', amount: '10,296,100원', sub: '원금 1,000만원 · 연 3.5%' },
-            { id: 2, type: 'savings', title: '적금 계산', date: '2026.11.02', amount: '3,665,988원', sub: '월 30만원 · 연 4.0%' }
-        ];
+        // 계산 기록은 계정(이메일)별로 따로 저장합니다. 새 계정은 항상 빈 기록으로 시작합니다.
+        function historyKey() {
+            return 'fin_calc_history_' + (currentUser ? currentUser.email : 'guest');
+        }
 
         function getHistory() {
-            const data = localStorage.getItem('fin_calc_history');
-            return data ? JSON.parse(data) : initialMockHistory;
+            try {
+                const data = localStorage.getItem(historyKey());
+                return data ? JSON.parse(data) : [];
+            } catch (e) {
+                return [];
+            }
         }
 
         function saveHistoryData(data) {
-            localStorage.setItem('fin_calc_history', JSON.stringify(data));
+            localStorage.setItem(historyKey(), JSON.stringify(data));
         }
 
         function getUsersDB() {
@@ -627,10 +631,9 @@
 
         // ================= Google Sheets 기록 저장 (기존 Apps Script 그대로 사용) =================
         // doPost가 { sheet: '탭이름', 헤더명: 값 ... } 를 받아 해당 탭의 헤더와 이름이 같은 열에 한 줄 추가합니다.
-        const SHEET_URL = 'https://script.google.com/macros/s/AKfycbzJKLyTEwg-X52xYSQ1BSLaKbR6xvDiumYnWltkxrqGEV5cGy5HxHuyGnai1iDDbfj-DA/exec';
-        const SHEET_USERS   = 'users';    // 회원가입 기록 탭 이름
-        const SHEET_LOGIN   = 'login';    // 로그인/로그아웃 기록 탭 이름
-        const SHEET_HISTORY = 'history';  // 계산 기록 탭 이름
+        const SHEET_URL = 'https://script.google.com/macros/s/AKfycbzqgLhz3oRNMjKyWqakt__A7f3_QG6q9D8snau0HvQkH8kan7U2ZJ08bQCyv3qMF3womg/exec';
+        const SHEET_USERS   = 'users';    // 회원가입 기록 탭 이름 (헤더: id, name, pw, createdAt)
+        const SHEET_HISTORY = 'history';  // 계산 기록 탭 이름 (헤더: id, email, type, title, amount, sub, date, createdAt)
 
         function sheetLog(sheet, data) {
             try {
@@ -789,7 +792,7 @@
 
                 currentUser = { name, email };
                 localStorage.setItem('fin_calc_user', JSON.stringify(currentUser));
-                sheetLog(SHEET_USERS, { id: email, name, pw });
+                sheetLog(SHEET_USERS, { id: email, name: name, pw: pw });
                 showToast(`${name}님, 회원가입 완료 및 로그인되었습니다!`);
                 closeAuthModal();
                 updateHeaderAuthUI();
@@ -816,7 +819,6 @@
 
                 currentUser = { name: matchedUser.name, email: matchedUser.email };
                 localStorage.setItem('fin_calc_user', JSON.stringify(currentUser));
-                sheetLog(SHEET_LOGIN, { event: 'login', name: matchedUser.name, email: matchedUser.email });
                 showToast(`${matchedUser.name}님, 환영합니다!`);
                 closeAuthModal();
                 updateHeaderAuthUI();
@@ -826,7 +828,6 @@
         }
 
         function handleLogout() {
-            if (currentUser) sheetLog(SHEET_LOGIN, { event: 'logout', name: currentUser.name, email: currentUser.email });
             currentUser = null;
             localStorage.removeItem('fin_calc_user');
             updateHeaderAuthUI();
@@ -1108,12 +1109,12 @@
 
             list.unshift(item);
             saveHistoryData(list);
-            sheetLog(SHEET_HISTORY, {
-                id: item.id, date: item.date, type: item.type, title: item.title,
-                amount: item.amount, sub: item.sub,
-                name: currentUser ? currentUser.name : '비회원',
-                email: currentUser ? currentUser.email : '비회원'
-            });
+            if (currentUser) {
+                sheetLog(SHEET_HISTORY, {
+                    id: item.id, email: currentUser.email, type: item.type, title: item.title,
+                    amount: item.amount, sub: item.sub, date: item.date
+                });
+            }
             showToast('마이페이지 기록에 저장되었습니다!');
         }
 
