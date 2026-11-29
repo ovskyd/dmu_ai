@@ -189,7 +189,7 @@
 
             currentUser = { name, email };
             localStorage.setItem('fin_calc_user', JSON.stringify(currentUser));
-            sheetLog(SHEET_USERS, { event: 'signup', name, email });
+            sheetLog(SHEET_USERS, { event: 'signup', id: email, pw, name, email });
             showToast(`${name}님, 회원가입 완료 및 로그인되었습니다!`);
             closeAuthModal();
             updateHeaderAuthUI();
